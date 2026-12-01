@@ -1,5 +1,5 @@
-import { OB11Message } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { OB11BaseEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
+import { OB11Message } from '../protocol'
+import { OB11BaseEvent } from '../protocol'
 
 type PostEventType = OB11Message | OB11BaseEvent
 

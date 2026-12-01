@@ -4,18 +4,27 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import postcss from 'postcss'
 import tailwind from '@tailwindcss/postcss'
+import ts from 'typescript'
 
 const root = path.resolve(import.meta.dirname, '..')
 const backend = await build({
-  absWorkingDir: root, entryPoints: ['src/index.ts'], outfile: 'lib/index.js', bundle: true,
+  absWorkingDir: root, entryPoints: { index: 'src/index.ts', api: 'src/api.ts' }, outdir: 'lib', bundle: true, splitting: true,
   format: 'esm', platform: 'node', target: 'node22', sourcemap: true, metafile: true,
-  external: ['cordis', 'cosmokit', 'schemastery', '@luckylillia-dev/plugin-sdk', '@luckylillia-dev/plugin-sdk/*'],
+  external: ['cordis', 'cosmokit', 'schemastery', '@luckylillia-dev/plugin-sdk', '@luckylillia-dev/plugin-sdk/*', '@luckylillia-dev/plugin-nt-protocol/helpers'],
   banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" },
 })
-// Public NT models are bundled; the running NT plugin owns the action service and native resources.
+// OneBot owns its actions/converters. Account-owned media helpers stay in the running NT plugin.
 const forbidden = Object.keys(backend.metafile.inputs).filter(file =>
-  /(?:^|[/\\])(?:native|qqProtocol|direct-lib)(?:[/\\])/.test(file) || /LuckyLillia\.Bot[/\\]src/.test(file))
+  /(?:^|[/\\])(?:native|qqProtocol|direct-lib)(?:[/\\])/.test(file) || /LuckyLillia\.Bot[/\\]src/.test(file)
+  || /lucky-lillia-plugin-ntqq-protocol[/\\]src[/\\]onebot[/\\]/.test(file))
 if (forbidden.length) throw new Error(`OneBot must only bundle NTQQ public helpers: ${forbidden.join(', ')}`)
+// Remove obsolete hashed chunks left by earlier builds before packing.
+const outputs = new Set(Object.keys(backend.metafile.outputs).map(file => path.resolve(root, file)))
+for (const entry of await fs.readdir(path.join(root, 'lib'), { withFileTypes: true })) {
+  if (!entry.isFile() || !/^chunk-[\w-]+\.js(?:\.map)?$/.test(entry.name)) continue
+  const file = path.join(root, 'lib', entry.name)
+  if (!outputs.has(file)) await fs.unlink(file)
+}
 await build({
   absWorkingDir: root, entryPoints: ['src/client/index.tsx'], outfile: 'lib/client/module.js', bundle: true,
   format: 'esm', platform: 'browser', target: 'es2022', jsx: 'automatic',
@@ -41,13 +50,15 @@ export default function(ctx) {
 }
 `)
 await fs.mkdir(path.join(root, 'lib/types'), { recursive: true })
-await fs.copyFile(path.join(root, 'src/config.ts'), path.join(root, 'lib/types/config.d.ts'))
-await fs.writeFile(path.join(root, 'lib/types/index.d.ts'), `import type { Context, Schema } from '@luckylillia-dev/plugin-sdk'
-import type { OB11Config } from './config'
-export type Config = Omit<OB11Config, 'enable'>
-export declare const Config: Schema<Config>
-export declare const name: string
-export declare const inject: string[]
-export declare function apply(ctx: Context, config: Config): Promise<void>
-`)
+const config = ts.readConfigFile(path.join(root, 'tsconfig.json'), ts.sys.readFile)
+const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root)
+const program = ts.createProgram(parsed.fileNames.filter(file => !file.includes('/client/')), {
+  ...parsed.options, declaration: true, emitDeclarationOnly: true, noEmit: false,
+  rootDir: path.join(root, 'src'), outDir: path.join(root, 'lib/types'),
+})
+const emitted = program.emit()
+const errors = [...ts.getPreEmitDiagnostics(program), ...emitted.diagnostics].filter(d => d.category === ts.DiagnosticCategory.Error)
+if (errors.length) throw new Error(ts.formatDiagnosticsWithColorAndContext(errors, {
+  getCanonicalFileName: name => name, getCurrentDirectory: () => root, getNewLine: () => '\n',
+}))
 console.log('Built OneBot 11 adapter and WebUI')

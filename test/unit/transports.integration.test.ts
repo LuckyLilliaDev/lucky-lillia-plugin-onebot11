@@ -5,7 +5,7 @@ import { createHmac } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import type { Context } from 'cordis'
 import { WebSocket, WebSocketServer } from 'ws'
-import { ActionName, BaseAction, OB11BaseEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
+import { ActionName, BaseAction, OB11BaseEvent } from '../../src/protocol'
 import { OB11Http, OB11HttpPost } from '../../src/connect/http'
 import { OB11WebSocket, OB11WebSocketReverse } from '../../src/connect/ws'
 import { initActionMap } from '../../src/action'
@@ -32,7 +32,6 @@ function context() {
       return stop
     },
     get: () => ({ version: 'test' }),
-    ntOnebot: { actionMap: new Map() },
   } as unknown as Context
 }
 
@@ -43,8 +42,9 @@ class Login extends BaseAction<{}, { user_id: number }> {
 
 function actions(ctx: Context) {
   const login = new Login({ ctx })
-  for (const suffix of ['', '_async', '_rate_limited']) ctx.ntOnebot.actionMap.set('get_login_info' + suffix, login)
-  return initActionMap({ ctx })
+  const actions = initActionMap({ ctx })
+  for (const suffix of ['', '_async', '_rate_limited']) actions.set('get_login_info' + suffix, login)
+  return actions
 }
 
 const common = { enable: true, token: 'fixture-token', reportSelfMessage: false,

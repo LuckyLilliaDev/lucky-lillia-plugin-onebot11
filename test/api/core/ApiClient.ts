@@ -1,6 +1,6 @@
 import axios, { AxiosInstance, AxiosError } from 'axios';
 import WebSocket from 'ws';
-import { ActionName } from '@luckylillia-dev/plugin-nt-protocol/onebot';
+import { ActionName } from '@luckylillia-dev/plugin-onebot11/api';
 import {
   IApiClient,
   AccountConnectionConfig,

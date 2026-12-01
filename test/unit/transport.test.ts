@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { WebSocket } from 'ws'
-import { BaseAction, ActionName, OB11Response } from '@luckylillia-dev/plugin-nt-protocol/onebot'
+import { BaseAction, ActionName, OB11Response } from '../../src/protocol'
 import type { Context } from 'cordis'
 import { OB11Http } from '../../src/connect/http'
 import { OB11WebSocket } from '../../src/connect/ws'
@@ -16,7 +16,7 @@ const logger = { info: vi.fn(), error: vi.fn(), warn: vi.fn() }
 function accountContext() {
   return { logger, qqProtocol: { selfInfo: { uin: '12345', online: true } },
     interval: () => () => {}, setTimeout: () => () => {},
-    get: () => ({ version: '9.test' }), ntOnebot: { actionMap: new Map() },
+    get: () => ({ version: '9.test' }),
   } as unknown as Context
 }
 
@@ -27,8 +27,9 @@ class Login extends BaseAction<{}, { user_id: number }> {
 
 function connections(ctx: Context) {
   const login = new Login({ ctx })
-  ctx.ntOnebot.actionMap.set('get_login_info', login)
-  return initActionMap({ ctx })
+  const actions = initActionMap({ ctx })
+  actions.set('get_login_info', login)
+  return actions
 }
 const common = { enable: true, host: '127.0.0.1', port: 0, token: 'test-token',
   reportSelfMessage: false, reportOfflineMessage: false, debug: false, messageFormat: 'array' as const }
@@ -79,13 +80,14 @@ describe('standalone OneBot transport', () => {
     await closed
   })
 
-  it('adds connection actions without mutating the account API', () => {
+  it('owns independent action instances without an ntOnebot account service', () => {
     const ctx = accountContext()
-    const actions = connections(ctx)
-    expect(actions.get('get_login_info')).toBe(ctx.ntOnebot.actionMap.get('get_login_info'))
+    const actions = initActionMap({ ctx })
+    expect(actions.get('get_login_info')).toBeDefined()
+    expect(actions.get('get_login_info')).not.toBe(initActionMap({ ctx }).get('get_login_info'))
     expect(actions.has('get_event')).toBe(true)
     expect(actions.has('.handle_quick_operation')).toBe(true)
-    expect(ctx.ntOnebot.actionMap.has('get_event')).toBe(false)
+    expect('ntOnebot' in ctx).toBe(false)
     expect(actions.get('get_event_async')).toBe(actions.get('get_event'))
   })
 })

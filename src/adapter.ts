@@ -1,5 +1,5 @@
 import { Context, Service } from 'cordis'
-import { OB11Entities } from '@luckylillia-dev/plugin-nt-protocol/onebot'
+import { OB11Entities } from './protocol'
 import {
   ChatType,
   GroupNotificationType,
@@ -8,33 +8,33 @@ import {
 import {
   OB11GroupRequestAddEvent,
   OB11GroupRequestInviteBotEvent,
-} from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { OB11FriendRequestEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { GroupDecreaseSubType, OB11GroupDecreaseEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
+} from './protocol'
+import { OB11FriendRequestEvent } from './protocol'
+import { GroupDecreaseSubType, OB11GroupDecreaseEvent } from './protocol'
 import { OB11Config } from './config'
 import { OB11WebSocket, OB11WebSocketReverse } from './connect/ws'
 import { OB11Http, OB11HttpPost } from './connect/http'
-import { OB11BaseEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
+import { OB11BaseEvent } from './protocol'
 import { initActionMap } from './action'
-import { OB11GroupAdminNoticeEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { OB11ProfileLikeEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
+import { OB11GroupAdminNoticeEvent } from './protocol'
+import { OB11ProfileLikeEvent } from './protocol'
 import {
   OB11FriendPokeEvent,
   OB11GroupPokeEvent,
-} from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { OB11GroupDismissEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { BaseAction } from '@luckylillia-dev/plugin-nt-protocol/onebot'
+} from './protocol'
+import { OB11GroupDismissEvent } from './protocol'
+import { BaseAction } from './protocol'
 import { cloneObj } from './support'
-import { OB11GroupMsgEmojiLikeEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { GroupEssenceEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { GroupBanEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { OB11GroupTitleEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { OB11FriendAddNoticeEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { OB11GroupCardEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { encodeGroupRequestFlag } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { OB11GroupRecallNoticeEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { OB11FriendRecallNoticeEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { OB11GroupIncreaseEvent } from '@luckylillia-dev/plugin-nt-protocol/onebot'
+import { OB11GroupMsgEmojiLikeEvent } from './protocol'
+import { GroupEssenceEvent } from './protocol'
+import { GroupBanEvent } from './protocol'
+import { OB11GroupTitleEvent } from './protocol'
+import { OB11FriendAddNoticeEvent } from './protocol'
+import { OB11GroupCardEvent } from './protocol'
+import { encodeGroupRequestFlag } from './protocol'
+import { OB11GroupRecallNoticeEvent } from './protocol'
+import { OB11FriendRecallNoticeEvent } from './protocol'
+import { OB11GroupIncreaseEvent } from './protocol'
 
 declare module 'cordis' {
   interface Context {
@@ -47,7 +47,7 @@ class Onebot11Adapter extends Service {
     'ntMsgApi', 'ntFileApi', 'ntFriendApi',
     'ntGroupApi', 'ntUserApi', 'ntWebApi',
     'ntSystemApi', 'store', 'app',
-    'qqProtocol', 'timer', 'config', 'ntOnebot'
+    'qqProtocol', 'timer', 'config'
   ]
   private connect: (OB11Http | OB11HttpPost | OB11WebSocket | OB11WebSocketReverse)[]
   readonly actionMap: Map<string, BaseAction<unknown, unknown>>

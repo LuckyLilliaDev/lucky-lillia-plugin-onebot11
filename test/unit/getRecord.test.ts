@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ActionHost } from '@luckylillia-dev/plugin-nt-protocol/onebot'
-import { initActionMap } from '@luckylillia-dev/plugin-nt-protocol/onebot'
+import type { ActionHost } from '../../src/protocol'
+import { initActionMap } from '../../src/protocol'
 
 const io = vi.hoisted(() => ({ writeFile: vi.fn(), unlink: vi.fn(), stat: vi.fn() }))
 vi.mock('node:fs/promises', () => io)

@@ -1,0 +1,28 @@
+import { BaseAction, Schema } from '../BaseAction'
+import { ActionName } from '../types'
+import { parseBool } from '../../support/utils'
+
+interface Payload {
+  group_id: number | string
+  user_id: number | string
+  reject_add_request: boolean
+}
+
+export default class SetGroupKick extends BaseAction<Payload, null> {
+  actionName = ActionName.SetGroupKick
+  payloadSchema = Schema.object({
+    group_id: Schema.union([Number, String]).required(),
+    user_id: Schema.union([Number, String]).required(),
+    reject_add_request: Schema.union([Boolean, Schema.transform(String, parseBool)]).default(false)
+  })
+
+  protected async _handle(payload: Payload) {
+    const uid = await this.ctx.ntUserApi.getUidByUin(+payload.user_id, +payload.group_id)
+    if (!uid) throw new Error('无法获取用户信息')
+    const res = await this.ctx.ntGroupApi.kickGroupMember(+payload.group_id, [uid], payload.reject_add_request)
+    if (res.errorCode !== 0) {
+      throw new Error(res.errorMsg)
+    }
+    return null
+  }
+}

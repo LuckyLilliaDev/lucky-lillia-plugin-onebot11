@@ -54,7 +54,7 @@ switch (process.argv[2]) {
     assert.equal(pack.name, pkg.name)
     assert.equal(pack.version, pkg.version)
     assert.equal(pack.filename, 'luckylillia-dev-plugin-onebot11-' + pkg.version + '.tgz')
-    for (const required of ['package.json', 'LICENSE', 'README.md', 'lib/index.js', 'lib/types/index.d.ts', 'lib/types/config.d.ts', 'lib/client/index.js', 'lib/client/module.js', 'lib/client/style.css']) {
+    for (const required of ['package.json', 'LICENSE', 'README.md', 'lib/index.js', 'lib/api.js', 'lib/types/api.d.ts', 'lib/types/index.d.ts', 'lib/types/config.d.ts', 'lib/client/index.js', 'lib/client/module.js', 'lib/client/style.css']) {
       assert.ok(pack.files.some(file => file.path === required && file.size > 0), 'Missing package file: ' + required)
     }
     for (const file of pack.files) {
