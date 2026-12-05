@@ -10,14 +10,14 @@ const root = path.resolve(import.meta.dirname, '..')
 const backend = await build({
   absWorkingDir: root, entryPoints: { index: 'src/index.ts', api: 'src/api.ts' }, outdir: 'lib', bundle: true, splitting: true,
   format: 'esm', platform: 'node', target: 'node22', sourcemap: true, metafile: true,
-  external: ['cordis', 'cosmokit', 'schemastery', '@luckylillia-dev/plugin-sdk', '@luckylillia-dev/plugin-sdk/*', '@luckylillia-dev/plugin-nt-protocol/helpers'],
+  external: ['cordis', 'cosmokit', 'schemastery', '@luckylillia-dev/plugin-sdk', '@luckylillia-dev/plugin-sdk/*', '@luckylillia-dev/plugin-nt-protocol/*'],
   banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" },
 })
-// OneBot owns its actions/converters. Account-owned media helpers stay in the running NT plugin.
+// OneBot owns its actions/converters. NTQQ public APIs and helpers stay in the running NT plugin so module state is shared.
 const forbidden = Object.keys(backend.metafile.inputs).filter(file =>
   /(?:^|[/\\])(?:native|qqProtocol|direct-lib)(?:[/\\])/.test(file) || /LuckyLillia\.Bot[/\\]src/.test(file)
-  || /lucky-lillia-plugin-ntqq-protocol[/\\]src[/\\]onebot[/\\]/.test(file))
-if (forbidden.length) throw new Error(`OneBot must only bundle NTQQ public helpers: ${forbidden.join(', ')}`)
+  || /(?:@luckylillia-dev[/\\]plugin-nt-protocol|lucky-lillia-plugin-ntqq-protocol)(?:[/\\]|$)/.test(file))
+if (forbidden.length) throw new Error(`OneBot must import NTQQ public modules externally instead of bundling them: ${forbidden.join(', ')}`)
 // Remove obsolete hashed chunks left by earlier builds before packing.
 const outputs = new Set(Object.keys(backend.metafile.outputs).map(file => path.resolve(root, file)))
 for (const entry of await fs.readdir(path.join(root, 'lib'), { withFileTypes: true })) {
