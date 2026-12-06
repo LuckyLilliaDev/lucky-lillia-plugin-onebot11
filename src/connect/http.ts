@@ -26,7 +26,7 @@ class OB11Http {
   constructor(protected ctx: Context, public config: OB11Http.Config) {
   }
 
-  public start() {
+  public async start() {
     if (this.server || !this.config.enable) {
       return
     }
@@ -55,51 +55,74 @@ class OB11Http {
     // OneBot 11 没要求 HTTP 有心跳, 但有的上层框架靠心跳判活, 固定 5s 推一次
     const HEARTBEAT_INTERVAL = 5000
     this.disposeHeartbeat = this.ctx.interval(() => {
-      if (this.sseClients.size === 0) return
+      if (!this.activated || this.sseClients.size === 0) return
       this.emitEvent(new OB11HeartbeatEvent(this.ctx.qqProtocol.selfInfo.online, true, HEARTBEAT_INTERVAL))
     }, HEARTBEAT_INTERVAL)
 
     const displayHost = this.config.host || '0.0.0.0'
-    this.server = serve({
+    const server = serve({
       fetch: this.app.fetch,
       port: this.config.port,
       hostname: this.config.host
-    }, () => {
-      this.ctx.logger.info(`OneBot V11 HTTP server started ${displayHost}:${this.config.port}`)
-      this.ctx.logger.info(`OneBot V11 HTTP SSE started ${displayHost}:${this.config.port}/_events`)
     })
-
+    this.server = server
     this.activated = true
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const ready = () => {
+          server.off('error', failed)
+          server.on('error', (err: Error) => {
+            this.ctx.logger.error('OneBot V11 HTTP 错误', err)
+          })
+          this.ctx.logger.info(`OneBot V11 HTTP server started ${displayHost}:${this.config.port}`)
+          this.ctx.logger.info(`OneBot V11 HTTP SSE started ${displayHost}:${this.config.port}/_events`)
+          resolve()
+        }
+        const failed = (err: Error) => {
+          server.off('listening', ready)
+          this.ctx.logger.error('OneBot V11 HTTP 错误', err)
+          reject(err)
+        }
+        server.once('listening', ready)
+        server.once('error', failed)
+      })
+    } catch (err) {
+      await this.stop()
+      throw err
+    }
   }
 
   public stop() {
+    this.activated = false
+    this.disposeHeartbeat?.()
+    this.disposeHeartbeat = undefined
+    for (const stream of this.sseClients) {
+      stream.abort()
+    }
+    this.sseClients.clear()
+    this.app = undefined
+    const server = this.server as Server | undefined
+    this.server = undefined
+    if (!server) {
+      return Promise.resolve(true)
+    }
     return new Promise<boolean>((resolve) => {
-      this.disposeHeartbeat?.()
-      this.disposeHeartbeat = undefined
-      if (this.server) {
-        this.ctx.logger.info('OneBot V11 HTTP Server closing...')
-        const server = this.server as Server
-        server.closeAllConnections()
-        server.close((err) => {
-          if (err) {
-            this.ctx.logger.error(`OneBot V11 HTTP Server closing ${err}`)
-          } else {
-            this.ctx.logger.info('OneBot V11 HTTP Server closed')
-          }
-          this.server = undefined
-          resolve(!err)
-        })
-      } else {
+      this.ctx.logger.info('OneBot V11 HTTP Server closing...')
+      server.closeAllConnections()
+      server.close((err) => {
+        if (err && (err as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') {
+          this.ctx.logger.error(`OneBot V11 HTTP Server closing ${err}`)
+          return resolve(false)
+        }
+        this.ctx.logger.info('OneBot V11 HTTP Server closed')
         resolve(true)
-      }
-      this.app = undefined
-      this.activated = false
+      })
     })
   }
 
   public async emitEvent(event: OB11BaseEvent) {
-    event.self_id = +this.ctx.qqProtocol.selfInfo.uin
     if (!this.activated) return
+    event.self_id = +this.ctx.qqProtocol.selfInfo.uin
     if (!matchEventFilter(this.config.filter, event)) return
     postHttpEvent(event)
     if (this.sseClients.size === 0) {
@@ -168,6 +191,9 @@ class OB11Http {
   }
 
   private async handleRequest(c: HonoContext) {
+    if (!this.activated) {
+      return c.json(OB11Response.error('OneBot 11 HTTP 服务已停止', 503), 503)
+    }
     let payload
     try {
       if (c.req.method === 'POST') {
@@ -183,6 +209,9 @@ class OB11Http {
     } catch (error) {
       const { message } = error as Error
       return c.json(OB11Response.error(`请求体解析失败: ${message}`, 400))
+    }
+    if (!this.activated) {
+      return c.json(OB11Response.error('OneBot 11 HTTP 服务已停止', 503), 503)
     }
     this.ctx.logger.info('收到 HTTP 请求', c.req.url, payload)
     const actionName = c.req.param('endpoint')!
@@ -215,6 +244,7 @@ class OB11HttpPost {
     this.activated = this.config.enable
     if (this.config.enableHeart && !this.disposeInterval) {
       this.disposeInterval = this.ctx.interval(() => {
+        if (!this.activated) return
         // ws的心跳是ws自己维护的
         this.emitEvent(new OB11HeartbeatEvent(this.ctx.qqProtocol.selfInfo.online, true, this.config.heartInterval))
       }, this.config.heartInterval)
@@ -224,14 +254,16 @@ class OB11HttpPost {
   public stop() {
     this.activated = false
     this.disposeInterval?.()
+    this.disposeInterval = undefined
   }
 
   public async emitEvent(event: OB11BaseEvent) {
-    event.self_id = +this.ctx.qqProtocol.selfInfo.uin
-    if (!matchEventFilter(this.config.filter, event)) return
-    if (!this.activated || !this.config.url) {
+    const host = this.config.url.trim()
+    if (!this.activated || !host) {
       return
     }
+    event.self_id = +this.ctx.qqProtocol.selfInfo.uin
+    if (!matchEventFilter(this.config.filter, event)) return
     const msgStr = JSON.stringify(event)
     const headers: Dict = {
       'Content-Type': 'application/json',
@@ -243,7 +275,6 @@ class OB11HttpPost {
       const sig = hmac.digest('hex')
       headers['x-signature'] = 'sha1=' + sig
     }
-    const host = this.config.url
     fetch(host, {
       method: 'POST',
       headers,
@@ -251,7 +282,9 @@ class OB11HttpPost {
     }).then(
       async (res) => {
         if (event.post_type) {
-          const eventName = event.post_type + '.' + event[event.post_type + '_type']
+          const eventName = typeof event.getSummaryEventName === 'function'
+            ? event.getSummaryEventName()
+            : event.post_type + '.' + event[event.post_type + '_type']
           this.ctx.logger.info(`HTTP 事件上报: ${host}`, eventName, res.status)
         }
         // https://docs.go-cqhttp.org/reference/#%E5%BF%AB%E9%80%9F%E6%93%8D%E4%BD%9C
@@ -260,6 +293,7 @@ class OB11HttpPost {
         }
         try {
           const resJson = await res.json()
+          if (!this.activated) return
           this.ctx.logger.info(`HTTP 事件上报后返回快速操作:`, resJson)
           handleQuickOperation(this.ctx, event as QuickOperationEvent, resJson).catch(e => this.ctx.logger.error(e))
         } catch (e) { }

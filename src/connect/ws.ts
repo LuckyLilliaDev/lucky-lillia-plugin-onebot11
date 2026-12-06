@@ -108,27 +108,29 @@ function extractEcho(buf: Buffer): unknown {
 
 class OB11WebSocket {
   private wsServer?: WebSocketServer
-  private wsClients: { socket: WebSocket; emitEvent: boolean }[] = []
+  private wsClients: { socket: WebSocket; emitEvent: boolean; disposeHeartBeat?: () => void }[] = []
   private activated: boolean = false
 
   constructor(protected ctx: Context, public config: OB11WebSocket.Config) {
   }
 
-  public start() {
+  public async start() {
     if (this.wsServer || !this.config.enable) {
       return
     }
     const host = this.config.host
-    this.ctx.logger.info(`OneBot V11 WebSocket server started ${host}:${this.config.port}`)
-    this.wsServer = new WebSocketServer({
+    const server = new WebSocketServer({
       host,
       port: this.config.port,
       maxPayload: 0
     })
-    this.wsServer.on('error', (err: Error) => {
-      this.ctx.logger.error('OneBot V11 正向 WS 错误', err)
-    })
-    this.wsServer?.on('connection', (socket, req) => {
+    this.wsServer = server
+    this.activated = true
+    server.on('connection', (socket, req) => {
+      if (!this.activated) {
+        socket.terminate()
+        return
+      }
       if (this.authorize(socket, req)) {
         this.connect(socket, req)
         const url = req.url?.split('?').shift()
@@ -140,41 +142,77 @@ class OB11WebSocket {
         this.ctx.logger.info('ws authentication failed', url)
       }
     })
-    this.activated = true
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const ready = () => {
+          server.off('error', failed)
+          server.on('error', (err: Error) => {
+            this.ctx.logger.error('OneBot V11 正向 WS 错误', err)
+          })
+          this.ctx.logger.info(`OneBot V11 WebSocket server started ${host || '0.0.0.0'}:${this.config.port}`)
+          resolve()
+        }
+        const failed = (err: Error) => {
+          server.off('listening', ready)
+          this.ctx.logger.error('OneBot V11 正向 WS 错误', err)
+          reject(err)
+        }
+        server.once('listening', ready)
+        server.once('error', failed)
+      })
+    } catch (err) {
+      await this.stop()
+      throw err
+    }
   }
 
   public stop() {
+    this.activated = false
+    const server = this.wsServer
+    this.wsServer = undefined
+    const clients = this.wsClients.splice(0)
+    const allSockets = new Set<WebSocket>(clients.map(c => c.socket))
+    for (const { disposeHeartBeat } of clients) {
+      disposeHeartBeat?.()
+    }
+    if (server) {
+      for (const socket of server.clients) {
+        allSockets.add(socket)
+      }
+    }
+    if (!server && allSockets.size === 0) {
+      return Promise.resolve(true)
+    }
     return new Promise<boolean>((resolve) => {
       this.ctx.logger.info('OneBot V11 WebSocket Server closing...')
-      this.wsClients.forEach(({ socket }) => {
+      for (const socket of allSockets) {
         try {
-          socket.close()
+          socket.removeAllListeners('message')
+          socket.removeAllListeners('ping')
+          socket.terminate()
         } catch (e) {
           this.ctx.logger.error('关闭 OneBot V11 WebSocket 客户端连接失败', e)
         }
-      })
-      this.wsClients = []
-      if (this.wsServer) {
-        this.wsServer.close((err) => {
-          if (err) {
+      }
+      if (server) {
+        server.close((err) => {
+          if (err && (err as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') {
             this.ctx.logger.error(`OneBot V11 WebSocket Server closing ${err}`)
             return resolve(false)
           }
           this.ctx.logger.info('OneBot V11 WebSocket Server closed')
           resolve(true)
         })
-        this.wsServer = undefined
       } else {
         resolve(true)
       }
-      this.activated = false
     })
   }
 
   public async emitEvent(event: OB11BaseEvent) {
+    if (!this.activated) return
     event.self_id = +this.ctx.qqProtocol.selfInfo.uin
     if (!matchEventFilter(this.config.filter, event)) return
-    if (!this.activated) return
     this.wsClients.forEach(({ socket, emitEvent }) => {
       if (emitEvent && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify(event))
@@ -213,7 +251,7 @@ class OB11WebSocket {
   }
 
   private reply(socket: WebSocket, data: OB11Return<unknown> | OB11BaseEvent | OB11Message) {
-    if (socket.readyState !== WebSocket.OPEN) {
+    if (!this.activated || socket.readyState !== WebSocket.OPEN) {
       return
     }
     if ('post_type' in data) data.self_id = +this.ctx.qqProtocol.selfInfo.uin
@@ -246,6 +284,7 @@ class OB11WebSocket {
   }
 
   private async handleAction(socket: WebSocket, data: RawData) {
+    if (!this.activated) return
     let receive: { action: ActionName | null, params: unknown, echo?: unknown } = { action: null, params: {} }
     try {
       receive = JSON.parse(data.toString())
@@ -258,6 +297,7 @@ class OB11WebSocket {
       const { message } = error as Error
       return this.reply(socket, OB11Response.error(`JSON 解析失败: ${message}`, 1400, echo))
     }
+    if (!this.activated) return
     const action = this.config.actionMap.get(receive.action!)
     if (!action) {
       return this.reply(socket, OB11Response.error(`${receive.action} API 不存在`, 1404, receive.echo))
@@ -266,34 +306,41 @@ class OB11WebSocket {
       messageFormat: this.config.messageFormat,
       debug: this.config.debug
     })
+    if (!this.activated) return
     this.reply(socket, handleResult)
   }
 
   private connect(socket: WebSocket, req: IncomingMessage) {
     const url = req.url?.split('?').shift()
-    let disposeHeartBeat: (() => void) | undefined
+    const entry: { socket: WebSocket; emitEvent: boolean; disposeHeartBeat?: () => void } = {
+      socket,
+      emitEvent: ['/event', '/event/', '/', undefined].includes(url),
+    }
 
     if (['/api', '/api/', '/', undefined].includes(url)) {
       socket.on('message', data => {
-        this.handleAction(socket, data)
+        if (!this.activated) return
+        void this.handleAction(socket, data)
       })
     }
-    if (['/event', '/event/', '/', undefined].includes(url)) {
+    if (entry.emitEvent) {
       try {
         this.reply(socket, new OB11LifeCycleEvent(LifeCycleSubType.CONNECT))
       } catch (e) {
         this.ctx.logger.error('发送生命周期失败', e)
       }
 
-      disposeHeartBeat = this.ctx.interval(() => {
+      entry.disposeHeartBeat = this.ctx.interval(() => {
+        if (!this.activated) return
         const event = new OB11HeartbeatEvent(this.ctx.qqProtocol.selfInfo.online, true, this.config.heartInterval)
         this.reply(socket, event)
       }, this.config.heartInterval)
     }
 
     socket.on('close', () => {
-      disposeHeartBeat?.()
-      this.wsClients = this.wsClients.filter(c => c.socket !== socket)
+      entry.disposeHeartBeat?.()
+      entry.disposeHeartBeat = undefined
+      this.wsClients = this.wsClients.filter(c => c !== entry)
       this.ctx.logger.info('有一个 Websocket 连接断开')
     })
 
@@ -303,10 +350,7 @@ class OB11WebSocket {
       socket.pong()
     })
 
-    this.wsClients.push({
-      socket,
-      emitEvent: ['/event', '/event/', '/', undefined].includes(url)
-    })
+    this.wsClients.push(entry)
   }
 }
 
@@ -319,6 +363,8 @@ namespace OB11WebSocket {
 class OB11WebSocketReverse {
   private activated: boolean = false
   private wsClient?: WebSocket
+  private disposeHeartBeat?: () => void
+  private disposeReconnect?: () => void
 
   constructor(protected ctx: Context, public config: OB11WebSocketReverse.Config) {
   }
@@ -335,13 +381,30 @@ class OB11WebSocketReverse {
 
   public stop() {
     this.activated = false
-    this.wsClient?.close()
+    this.disposeReconnect?.()
+    this.disposeReconnect = undefined
+    this.disposeHeartBeat?.()
+    this.disposeHeartBeat = undefined
+    const client = this.wsClient
+    this.wsClient = undefined
+    if (client) {
+      client.removeAllListeners('open')
+      client.removeAllListeners('message')
+      client.removeAllListeners('ping')
+      client.removeAllListeners('close')
+      client.removeAllListeners('error')
+      client.on('error', () => {})
+      try {
+        client.terminate()
+      } catch {
+      }
+    }
   }
 
   public async emitEvent(event: OB11BaseEvent) {
+    if (!this.activated) return
     event.self_id = +this.ctx.qqProtocol.selfInfo.uin
     if (!matchEventFilter(this.config.filter, event)) return
-    if (!this.activated) return
     if (this.wsClient && this.wsClient.readyState === WebSocket.OPEN) {
       this.wsClient.send(JSON.stringify(event))
       const eventName = event.getSummaryEventName()
@@ -378,7 +441,7 @@ class OB11WebSocketReverse {
   }
 
   private reply(socket: WebSocket, data: OB11Return<unknown> | OB11BaseEvent | OB11Message) {
-    if (socket.readyState !== WebSocket.OPEN) {
+    if (!this.activated || socket.readyState !== WebSocket.OPEN) {
       return
     }
     if ('post_type' in data) data.self_id = +this.ctx.qqProtocol.selfInfo.uin
@@ -388,7 +451,8 @@ class OB11WebSocketReverse {
     }
   }
 
-  private async handleAction(data: RawData) {
+  private async handleAction(socket: WebSocket, data: RawData) {
+    if (!this.activated || this.wsClient !== socket) return
     let receive: { action: ActionName | null, params: unknown, echo?: unknown } = { action: null, params: {} }
     try {
       receive = JSON.parse(data.toString())
@@ -399,68 +463,91 @@ class OB11WebSocketReverse {
     } catch (error) {
       const echo = extractEcho(toBuffer(data))
       const { message } = error as Error
-      return this.reply(this.wsClient!, OB11Response.error(`JSON 解析失败: ${message}`, 1400, echo))
+      return this.reply(socket, OB11Response.error(`JSON 解析失败: ${message}`, 1400, echo))
     }
+    if (!this.activated || this.wsClient !== socket) return
     const action = this.config.actionMap.get(receive.action!)
     if (!action) {
-      return this.reply(this.wsClient!, OB11Response.error(`${receive.action} API 不存在`, 1404, receive.echo))
+      return this.reply(socket, OB11Response.error(`${receive.action} API 不存在`, 1404, receive.echo))
     }
     const handleResult = await action.websocketHandle(receive.params, receive.echo, {
       messageFormat: this.config.messageFormat,
       debug: this.config.debug
     })
-    this.reply(this.wsClient!, handleResult)
+    if (!this.activated || this.wsClient !== socket) return
+    this.reply(socket, handleResult)
   }
 
   private tryConnect() {
-    if (this.wsClient && !this.activated) {
+    if (!this.activated) {
       return
     }
-    this.wsClient = new WebSocket(this.config.url, {
-      maxPayload: 0,
-      handshakeTimeout: 2000,
-      perMessageDeflate: false,
-      headers: {
-        'X-Self-ID': this.ctx.qqProtocol.selfInfo.uin,
-        'Authorization': `Bearer ${this.config.token}`,
-        // Part of the OneBot 11 reverse WebSocket handshake; some frameworks refuse the connection without it
-        'x-client-role': 'Universal',
-        'User-Agent': `LLOneBot/${hostVersion(this.ctx)}`,
-      },
-    })
-    this.ctx.logger.info('Trying to connect to the websocket server: ' + this.config.url)
+    this.disposeReconnect = undefined
+    const url = this.config.url.trim()
+    let client: WebSocket
+    try {
+      client = new WebSocket(url, {
+        maxPayload: 0,
+        handshakeTimeout: 2000,
+        perMessageDeflate: false,
+        headers: {
+          'X-Self-ID': this.ctx.qqProtocol.selfInfo.uin,
+          'Authorization': `Bearer ${this.config.token}`,
+          // Part of the OneBot 11 reverse WebSocket handshake; some frameworks refuse the connection without it
+          'x-client-role': 'Universal',
+          'User-Agent': `LLOneBot/${hostVersion(this.ctx)}`,
+        },
+      })
+    } catch (e) {
+      this.ctx.logger.error(`OneBot V11 反向 WS 连接地址无效: ${url || '(空)'}`, e)
+      this.activated = false
+      return
+    }
+    this.wsClient = client
+    this.ctx.logger.info('Trying to connect to the websocket server: ' + url)
 
-    this.wsClient.on('open', () => {
-      this.ctx.logger.info('Connected to the websocket server: ' + this.config.url)
+    client.on('open', () => {
+      if (!this.activated || this.wsClient !== client) return
+      this.ctx.logger.info('Connected to the websocket server: ' + url)
       try {
-        this.reply(this.wsClient!, new OB11LifeCycleEvent(LifeCycleSubType.CONNECT))
+        this.reply(client, new OB11LifeCycleEvent(LifeCycleSubType.CONNECT))
       } catch (e) {
         this.ctx.logger.error('发送生命周期失败', e)
       }
     })
 
-    this.wsClient.on('error', err => this.ctx.logger.error(err))
-
-    this.wsClient.on('message', data => {
-      this.handleAction(data)
+    client.on('error', err => {
+      if (this.wsClient === client) this.ctx.logger.error(err)
     })
 
-    this.wsClient.on('ping', () => {
-      this.wsClient?.pong()
+    client.on('message', data => {
+      if (!this.activated || this.wsClient !== client) return
+      void this.handleAction(client, data)
     })
 
+    client.on('ping', () => {
+      if (this.wsClient === client) client.pong()
+    })
+
+    this.disposeHeartBeat?.()
     const disposeHeartBeat = this.ctx.interval(() => {
-      if (this.wsClient) {
-        const event = new OB11HeartbeatEvent(this.ctx.qqProtocol.selfInfo.online, true, this.config.heartInterval)
-        this.reply(this.wsClient, event)
-      }
+      if (!this.activated || this.wsClient !== client) return
+      const event = new OB11HeartbeatEvent(this.ctx.qqProtocol.selfInfo.online, true, this.config.heartInterval)
+      this.reply(client, event)
     }, this.config.heartInterval)
+    this.disposeHeartBeat = disposeHeartBeat
 
-    this.wsClient.on('close', (code) => {
+    client.on('close', (code) => {
       disposeHeartBeat()
-      this.ctx.logger.info(`The websocket connection: ${this.config.url} closed, code ${code}${this.activated ? ', trying reconnecting...' : ''}`)
+      if (this.disposeHeartBeat === disposeHeartBeat) {
+        this.disposeHeartBeat = undefined
+      }
+      if (this.wsClient === client) {
+        this.wsClient = undefined
+      }
+      this.ctx.logger.info(`The websocket connection: ${url} closed, code ${code}${this.activated ? ', trying reconnecting...' : ''}`)
       if (this.activated) {
-        this.ctx.timeout(() => this.tryConnect(), 3000)
+        this.disposeReconnect = this.ctx.timeout(() => this.tryConnect(), 3000)
       }
     })
   }

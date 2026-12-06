@@ -1,7 +1,7 @@
 import { ActionName } from './types'
 import { OB11Response } from './OB11Response'
 import { OB11Return } from '../types'
-import { Context } from 'cordis'
+import { Context, FiberState } from 'cordis'
 import { ParseMessageConfig } from '../types'
 import z from 'schemastery'
 
@@ -14,8 +14,14 @@ function errorMessage(e: unknown): string {
   return (e as Error).message
 }
 
+function isContextActive(ctx: Context): boolean {
+  const fiber = ctx.fiber
+  if (!fiber) return true
+  return fiber.state === FiberState.ACTIVE || fiber.state === FiberState.LOADING
+}
+
 abstract class BaseAction<PayloadType, ReturnDataType> {
-  abstract actionName: ActionName
+  abstract actionName: ActionName | (string & {})
   protected ctx: Context
   payloadSchema?: z<PayloadType>
 
@@ -31,10 +37,18 @@ abstract class BaseAction<PayloadType, ReturnDataType> {
       this.ctx.logger.error('发生错误', e)
       return OB11Response.error(errorMessage(e), 400)
     }
+    if (!isContextActive(this.ctx)) {
+      this.ctx.logger.warn(`OneBot 11 服务已停止，忽略请求 ${this.actionName}`)
+      return OB11Response.error('OneBot 11 服务已停止', 200)
+    }
     try {
       const resData = await this._handle(params, config)
       return OB11Response.ok(resData)
     } catch (e) {
+      if (!isContextActive(this.ctx)) {
+        this.ctx.logger.warn(`OneBot 11 服务已停止，取消请求 ${this.actionName}`)
+        return OB11Response.error('OneBot 11 服务已停止', 200)
+      }
       this.ctx.logger.error('发生错误', e)
       return OB11Response.error(errorMessage(e), 200)
     }
@@ -48,10 +62,18 @@ abstract class BaseAction<PayloadType, ReturnDataType> {
       this.ctx.logger.error('发生错误', e)
       return OB11Response.error(errorMessage(e), 1400, echo)
     }
+    if (!isContextActive(this.ctx)) {
+      this.ctx.logger.warn(`OneBot 11 服务已停止，忽略请求 ${this.actionName}`)
+      return OB11Response.error('OneBot 11 服务已停止', 1200, echo)
+    }
     try {
       const resData = await this._handle(params, config)
       return OB11Response.ok(resData, echo)
     } catch (e) {
+      if (!isContextActive(this.ctx)) {
+        this.ctx.logger.warn(`OneBot 11 服务已停止，取消请求 ${this.actionName}`)
+        return OB11Response.error('OneBot 11 服务已停止', 1200, echo)
+      }
       this.ctx.logger.error('发生错误', e)
       return OB11Response.error(errorMessage(e), 1200, echo)
     }

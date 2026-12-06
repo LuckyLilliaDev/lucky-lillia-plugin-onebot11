@@ -1,6 +1,7 @@
 import { OB11MessageData } from './types'
+import type { OB11MessageSegment } from './extension'
 
-const pattern = /\[CQ:(\w+)((,\w+=[^,\]]*)*)\]/
+const pattern = /\[CQ:([\w.-]+)((,[\w.-]+=[^,\]]*)*)\]/
 
 function unescape(source: string) {
   return String(source).replace(/&#91;/g, '[').replace(/&#93;/g, ']').replace(/&#44;/g, ',').replace(/&amp;/g, '&')
@@ -45,7 +46,7 @@ export function decodeCQCode(source: string): OB11MessageData[] {
   return elements as OB11MessageData[]
 }
 
-export function encodeCQCode(input: OB11MessageData) {
+export function encodeCQCode(input: OB11MessageSegment) {
   const CQCodeEscapeText = (text: string) => {
     return text.replace(/\&/g, '&amp;').replace(/\[/g, '&#91;').replace(/\]/g, '&#93;')
   }
@@ -55,16 +56,16 @@ export function encodeCQCode(input: OB11MessageData) {
   }
 
   if (input.type === 'text') {
-    return CQCodeEscapeText(input.data.text)
+    return CQCodeEscapeText(String(input.data?.text ?? ''))
   }
 
   let result = '[CQ:' + input.type
-  for (const [key, value] of Object.entries(input.data)) {
+  for (const [key, value] of Object.entries(input.data ?? {})) {
     if (value === undefined) {
       continue
     }
     try {
-      const text = value.toString()
+      const text = typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value)
       result += `,${key}=${CQCodeEscape(text)}`
     } catch (error) {
       // If it can't be converted, skip this key-value pair

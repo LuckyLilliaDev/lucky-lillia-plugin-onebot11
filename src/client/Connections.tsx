@@ -75,14 +75,35 @@ const Connections: React.FC<OneBotConfigProps> = ({ config, onChange, onSave }) 
       return;
     }
 
+    let adapterToSave: ConnectConfig = selectedAdapter;
+    if (selectedAdapter.type === 'ws-reverse') {
+      const trimmedUrl = (selectedAdapter as WsReverseConnectConfig).url.trim();
+      if (selectedAdapter.enable) {
+        let valid = false;
+        if (trimmedUrl) {
+          try {
+            const protocol = new URL(trimmedUrl).protocol;
+            valid = protocol === 'ws:' || protocol === 'wss:' || protocol === 'ws+unix:';
+          } catch {}
+        }
+        if (!valid) {
+          showToast('WebSocket 反向连接地址无效，请填写以 ws:// 或 wss:// 开头的地址', 'error');
+          return;
+        }
+      }
+      adapterToSave = { ...selectedAdapter, url: trimmedUrl };
+    } else if (selectedAdapter.type === 'http-post') {
+      adapterToSave = { ...selectedAdapter, url: (selectedAdapter as HttpPostConnectConfig).url.trim() };
+    }
+
     let newConnect: ConnectConfig[];
 
     if (isNewAdapter) {
-      newConnect = [...config.connect, selectedAdapter];
+      newConnect = [...config.connect, adapterToSave];
     } else {
       if (selectedAdapterIndex < 0) return;
       newConnect = [...config.connect];
-      newConnect[selectedAdapterIndex] = selectedAdapter;
+      newConnect[selectedAdapterIndex] = adapterToSave;
     }
 
     const newConfig = { ...config, connect: newConnect };

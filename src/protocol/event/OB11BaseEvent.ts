@@ -11,9 +11,10 @@ export abstract class OB11BaseEvent {
   time = Math.floor(Date.now() / 1000)
   /** The account's number, filled in by the connection sending the event (connect/) */
   self_id = 0
-  abstract post_type: EventType
+  abstract post_type: EventType | (string & {})
 
   getSummaryEventName() {
-    return this.post_type + '.' + this[(this.post_type === 'message_sent' ? 'message' : this.post_type) + '_type']
+    const subType = this[(this.post_type === 'message_sent' ? 'message' : this.post_type) + '_type']
+    return subType !== undefined ? `${this.post_type}.${subType}` : String(this.post_type)
   }
 }

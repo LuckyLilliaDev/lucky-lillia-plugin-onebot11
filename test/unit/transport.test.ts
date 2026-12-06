@@ -112,4 +112,16 @@ describe('OneBot settings', () => {
     config.connect[0].token = 'token'
     expect(() => validateListeners(config)).not.toThrow()
   })
+  it('requires a valid ws:// or wss:// url only for enabled reverse WebSocket adapters', () => {
+    for (const badUrl of ['', '   ', '127.0.0.1:8080', 'http://127.0.0.1:8080']) {
+      const config = OB11Schema({ connect: [{ type: 'ws-reverse', enable: true, url: badUrl }] })
+      expect(() => validateListeners(config)).toThrow('连接地址')
+      config.connect[0].enable = false
+      expect(() => validateListeners(config)).not.toThrow()
+    }
+    for (const goodUrl of ['ws://127.0.0.1:8080', 'wss://example.com/onebot', '  ws://127.0.0.1:8080  ']) {
+      const config = OB11Schema({ connect: [{ type: 'ws-reverse', enable: true, url: goodUrl }] })
+      expect(() => validateListeners(config)).not.toThrow()
+    }
+  })
 })

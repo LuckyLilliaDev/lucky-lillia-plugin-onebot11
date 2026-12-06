@@ -23,7 +23,26 @@ import {
   OB11GroupPokeEvent,
 } from './protocol'
 import { OB11GroupDismissEvent } from './protocol'
-import { BaseAction } from './protocol'
+import {
+  ActionHost,
+  BaseAction,
+  normalizeOB11Event,
+  OB11ActionDefinition,
+  OB11ActionHandler,
+  OB11DispatchEvent,
+  OB11EventTransformer,
+  OB11ExtensionRegistry,
+  OB11IncomingSegmentHandler,
+  OB11MessageEventExtractor,
+  OB11OutgoingSegmentHandler,
+  ONEBOT_EXTENSIONS,
+  Onebot11Service,
+  ParseMessageConfig,
+  RegisterActionOptions,
+  RegisterIncomingSegmentOptions,
+  RegisterOutgoingSegmentOptions,
+  validateActionName,
+} from './protocol'
 import { cloneObj } from './support'
 import { OB11GroupMsgEmojiLikeEvent } from './protocol'
 import { GroupEssenceEvent } from './protocol'
@@ -36,26 +55,44 @@ import { OB11GroupRecallNoticeEvent } from './protocol'
 import { OB11FriendRecallNoticeEvent } from './protocol'
 import { OB11GroupIncreaseEvent } from './protocol'
 
-declare module 'cordis' {
-  interface Context {
-    onebot: Onebot11Adapter
+const ACTION_SUFFIXES = ['', '_async', '_rate_limited'] as const
+
+class FunctionalAction<PayloadType, ReturnDataType> extends BaseAction<PayloadType, ReturnDataType> {
+  actionName: string
+  payloadSchema?: OB11ActionDefinition<PayloadType, ReturnDataType>['schema']
+  private readonly fn: OB11ActionDefinition<PayloadType, ReturnDataType>['handle']
+
+  constructor(host: ActionHost, name: string, def: OB11ActionDefinition<PayloadType, ReturnDataType>) {
+    super(host)
+    this.actionName = name
+    this.payloadSchema = def.schema
+    this.fn = def.handle
+  }
+
+  protected async _handle(payload: PayloadType, config: ParseMessageConfig): Promise<ReturnDataType> {
+    return await this.fn(payload, config)
   }
 }
 
-class Onebot11Adapter extends Service {
+class Onebot11Adapter extends Service implements Onebot11Service {
   static inject = [
     'ntMsgApi', 'ntFileApi', 'ntFriendApi',
     'ntGroupApi', 'ntUserApi', 'ntWebApi',
     'ntSystemApi', 'store', 'app',
     'qqProtocol', 'timer', 'config'
   ]
+  private readonly adapterCtx: Context
   private connect: (OB11Http | OB11HttpPost | OB11WebSocket | OB11WebSocketReverse)[]
   readonly actionMap: Map<string, BaseAction<unknown, unknown>>
+  readonly [ONEBOT_EXTENSIONS] = new OB11ExtensionRegistry()
+  private readonly actionStacks = new Map<string, BaseAction<unknown, unknown>[]>()
   private reportOfflineMessage: boolean
   private reportSelfMessage: boolean
+  private stopped = false
 
   constructor(public ctx: Context, public config: Onebot11Adapter.Config) {
     super(ctx, 'onebot')
+    this.adapterCtx = ctx
     this.actionMap = initActionMap(this)
     this.reportOfflineMessage = false
     this.reportSelfMessage = false
@@ -89,34 +126,216 @@ class Onebot11Adapter extends Service {
     })
   }
 
-  async [Service.init]() {
-    this.start()
-    // The plugin page stops adapters at runtime, so release the ports the connections hold
-    return async () => {
-      for (const item of this.connect) {
-        if (item.config.enable) await item.stop()
+  private async stopConnections() {
+    this.stopped = true
+    for (const item of this.connect) {
+      try {
+        await item.stop()
+      } catch (e) {
+        this.ctx.logger.error('关闭 OneBot 11 连接失败', e)
       }
     }
   }
 
-  public dispatch(event: OB11BaseEvent) {
-    for (const item of this.connect) {
-      item.emitEvent(event)
+  async [Service.init]() {
+    try {
+      await this.start()
+    } catch (e) {
+      await this.stopConnections()
+      throw e
     }
+    // The plugin page stops adapters at runtime, so release the ports the connections hold
+    return () => this.stopConnections()
   }
 
-  public dispatchMessageLike(event: OB11BaseEvent, self: boolean, offline: boolean) {
-    if (this.connect.length === 1) {
-      this.connect[0].emitMessageLikeEvent(event, self, offline)
+  public registerAction(action: BaseAction<any, any>, options?: RegisterActionOptions): () => void
+  public registerAction<PayloadType = any, ReturnDataType = unknown>(
+    name: string,
+    handler: OB11ActionHandler<PayloadType, ReturnDataType>,
+    options?: RegisterActionOptions,
+  ): () => void
+  public registerAction(
+    actionOrName: BaseAction<any, any> | string,
+    handlerOrOptions?: OB11ActionHandler<any, any> | RegisterActionOptions,
+    maybeOptions?: RegisterActionOptions,
+  ): () => void {
+    let name: string
+    let action: BaseAction<unknown, unknown>
+    let options: RegisterActionOptions | undefined
+
+    if (typeof actionOrName === 'string') {
+      name = actionOrName
+      options = maybeOptions
+      const def = typeof handlerOrOptions === 'function'
+        ? { handle: handlerOrOptions }
+        : (handlerOrOptions as OB11ActionDefinition<any, any> | undefined)
+      if (!def || typeof def.handle !== 'function') {
+        throw new Error(`OneBot 11 action "${name}" requires a handler function`)
+      }
+      action = new FunctionalAction({ ctx: this.ctx }, name, def) as BaseAction<unknown, unknown>
+    } else {
+      if (!(actionOrName instanceof BaseAction)) {
+        throw new Error('OneBot 11 action must be a BaseAction instance or (name, handler)')
+      }
+      name = actionOrName.actionName
+      action = actionOrName as BaseAction<unknown, unknown>
+      options = handlerOrOptions as RegisterActionOptions | undefined
+    }
+
+    validateActionName(name)
+    return this.ctx.effect(() => {
+      if (!options?.override && this.actionMap.has(name)) {
+        throw new Error(`OneBot 11 action "${name}" is already registered`)
+      }
+      let stack = this.actionStacks.get(name)
+      if (!stack) {
+        const existing = this.actionMap.get(name)
+        stack = existing ? [existing] : []
+        this.actionStacks.set(name, stack)
+      }
+      stack.push(action)
+      for (const suffix of ACTION_SUFFIXES) {
+        this.actionMap.set(name + suffix, action)
+      }
+      let disposed = false
+      return () => {
+        if (disposed) return
+        disposed = true
+        const current = this.actionStacks.get(name)
+        if (!current) return
+        const idx = current.lastIndexOf(action)
+        if (idx !== -1) current.splice(idx, 1)
+        if (current.length > 0) {
+          const top = current[current.length - 1]
+          for (const suffix of ACTION_SUFFIXES) {
+            this.actionMap.set(name + suffix, top)
+          }
+        } else {
+          this.actionStacks.delete(name)
+          for (const suffix of ACTION_SUFFIXES) {
+            this.actionMap.delete(name + suffix)
+          }
+        }
+      }
+    }, `onebot.action(${name})`)
+  }
+
+  public registerMessageEvent(extractor: OB11MessageEventExtractor): () => void {
+    return this.ctx.effect(
+      () => this[ONEBOT_EXTENSIONS].addMessageEvent(extractor),
+      'onebot.messageEvent',
+    )
+  }
+
+  public registerEventTransform(transformer: OB11EventTransformer): () => void {
+    return this.ctx.effect(
+      () => this[ONEBOT_EXTENSIONS].addEventTransform(transformer),
+      'onebot.eventTransform',
+    )
+  }
+
+  public registerIncomingSegment(
+    handler: OB11IncomingSegmentHandler,
+    options?: RegisterIncomingSegmentOptions,
+  ): () => void {
+    return this.ctx.effect(
+      () => this[ONEBOT_EXTENSIONS].addIncomingSegment(handler, options),
+      `onebot.incomingSegment(${options?.priority ?? 'before'})`,
+    )
+  }
+
+  public registerOutgoingSegment<Data extends Record<string, any> = Record<string, any>>(
+    type: string,
+    handler: OB11OutgoingSegmentHandler<Data>,
+    options?: RegisterOutgoingSegmentOptions,
+  ): () => void {
+    return this.ctx.effect(
+      () => this[ONEBOT_EXTENSIONS].addOutgoingSegment(type, handler, options),
+      `onebot.outgoingSegment(${type})`,
+    )
+  }
+
+  private applyEventTransformers(
+    initial: OB11BaseEvent,
+    context: { ctx: Context; self?: boolean; offline?: boolean },
+    deliver: (event: OB11BaseEvent) => void,
+  ): void {
+    const transformers = this[ONEBOT_EXTENSIONS].eventTransformers
+    if (transformers.length === 0) {
+      deliver(initial)
       return
     }
-    for (const item of this.connect) {
-      // 这里不 copy 出来的话，更改了 msg.message 会影响下一个 connect
-      item.emitMessageLikeEvent(cloneObj(event), self, offline)
+    const snapshot = [...transformers]
+    const runFrom = async (startIndex: number, current: OB11BaseEvent) => {
+      let ev: OB11BaseEvent = current
+      for (let i = startIndex; i < snapshot.length; i++) {
+        try {
+          const res = await snapshot[i](ev, context)
+          if (res === null || res === false) return
+          if (res !== undefined) ev = normalizeOB11Event(res)
+        } catch (e) {
+          this.adapterCtx.logger.error('OneBot 11 event transformer error', e)
+        }
+      }
+      deliver(ev)
     }
+
+    let current: OB11BaseEvent = initial
+    for (let i = 0; i < snapshot.length; i++) {
+      let res: ReturnType<OB11EventTransformer>
+      try {
+        res = snapshot[i](current, context)
+      } catch (e) {
+        this.adapterCtx.logger.error('OneBot 11 event transformer error', e)
+        continue
+      }
+      if (res && typeof (res as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(res)
+          .then((resolved) => {
+            if (resolved === null || resolved === false) return
+            const nextEvent = resolved !== undefined ? normalizeOB11Event(resolved) : current
+            return runFrom(i + 1, nextEvent)
+          }, (e) => {
+            this.adapterCtx.logger.error('OneBot 11 event transformer error', e)
+            return runFrom(i + 1, current)
+          })
+        return
+      }
+      if (res === null || res === false) return
+      if (res !== undefined) current = normalizeOB11Event(res as OB11DispatchEvent)
+    }
+    deliver(current)
+  }
+
+  public dispatch(event: OB11DispatchEvent) {
+    if (this.stopped) return
+    const normalized = normalizeOB11Event(event)
+    this.applyEventTransformers(normalized, { ctx: this.adapterCtx }, (finalEvent) => {
+      if (this.stopped) return
+      for (const item of this.connect) {
+        item.emitEvent(finalEvent)
+      }
+    })
+  }
+
+  public dispatchMessageLike(event: OB11DispatchEvent, self = false, offline = false) {
+    if (this.stopped) return
+    const normalized = normalizeOB11Event(event)
+    this.applyEventTransformers(normalized, { ctx: this.adapterCtx, self, offline }, (finalEvent) => {
+      if (this.stopped) return
+      if (this.connect.length === 1) {
+        this.connect[0].emitMessageLikeEvent(finalEvent, self, offline)
+        return
+      }
+      for (const item of this.connect) {
+        // 这里不 copy 出来的话，更改了 msg.message 会影响下一个 connect
+        item.emitMessageLikeEvent(cloneObj(finalEvent), self, offline)
+      }
+    })
   }
 
   private async handleMsg(message: RawMessage, self: boolean, offline: boolean) {
+    if (this.stopped) return
     if (offline && !this.reportOfflineMessage) {
       return
     }
@@ -125,7 +344,7 @@ class Onebot11Adapter extends Service {
     }
 
     OB11Entities.message(this.ctx, message).then(msg => {
-      if (!msg) {
+      if (!msg || this.stopped) {
         return
       }
       const isSelfMsg = msg.user_id.toString() === this.ctx.qqProtocol.selfInfo.uin
@@ -133,9 +352,12 @@ class Onebot11Adapter extends Service {
         msg.target_id = +message.peerUin
       }
       this.dispatchMessageLike(msg, self, offline)
-    }).catch(e => this.ctx.logger.error('handling incoming messages', e))
+    }).catch(e => {
+      if (!this.stopped) this.ctx.logger.error('handling incoming messages', e)
+    })
 
     OB11Entities.groupEvent(this.ctx, message).then(groupEvent => {
+      if (this.stopped) return
       if (groupEvent) {
         if (Array.isArray(groupEvent)) {
           for (const item of groupEvent) {
@@ -145,14 +367,31 @@ class Onebot11Adapter extends Service {
           this.dispatchMessageLike(groupEvent, self, offline)
         }
       }
-    }).catch(e => this.ctx.logger.error('handling incoming group events', e))
+    }).catch(e => {
+      if (!this.stopped) this.ctx.logger.error('handling incoming group events', e)
+    })
+
+    for (const extractor of [...this[ONEBOT_EXTENSIONS].messageEventExtractors]) {
+      Promise.resolve()
+        .then(() => extractor(message, { ctx: this.adapterCtx, self, offline }))
+        .then(customEvent => {
+          if (!customEvent || this.stopped) return
+          const items = Array.isArray(customEvent) ? customEvent : [customEvent]
+          for (const item of items) {
+            this.dispatchMessageLike(item, self, offline)
+          }
+        })
+        .catch(e => {
+          if (!this.stopped) this.adapterCtx.logger.error('handling custom message event', e)
+        })
+    }
   }
 
-  public start() {
+  public async start() {
     if (this.config.enable) {
       for (const item of this.connect) {
         if (item.config.enable) {
-          item.start()
+          await item.start()
         }
       }
     }

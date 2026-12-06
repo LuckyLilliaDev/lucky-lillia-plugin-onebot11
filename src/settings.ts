@@ -58,11 +58,28 @@ export const OB11Schema: Schema<OB11Settings> = Schema.object({
   connect: Schema.array(Schema.union([Ws, WsReverse, Http, HttpPost])).default([]).description('适配器'),
 }) as unknown as Schema<OB11Settings>
 
+export function isValidWsUrl(url: string): boolean {
+  const trimmed = url.trim()
+  if (!trimmed) return false
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'ws:' || parsed.protocol === 'wss:' || parsed.protocol === 'ws+unix:'
+  } catch {
+    return false
+  }
+}
+
 export function validateListeners(config: OB11Settings) {
   for (const connection of config.connect) {
-    if (!connection.enable || (connection.type !== 'http' && connection.type !== 'ws')) continue
-    if ((!connection.host || connection.host === '0.0.0.0' || connection.host === '::') && !connection.token) {
-      throw new Error(`OneBot 11 ${connection.type === 'ws' ? 'WebSocket' : 'HTTP'} 适配器监听全部地址时必须设置 Token`)
+    if (!connection.enable) continue
+    if (connection.type === 'http' || connection.type === 'ws') {
+      if ((!connection.host || connection.host === '0.0.0.0' || connection.host === '::') && !connection.token) {
+        throw new Error(`OneBot 11 ${connection.type === 'ws' ? 'WebSocket' : 'HTTP'} 适配器监听全部地址时必须设置 Token`)
+      }
+    } else if (connection.type === 'ws-reverse') {
+      if (!isValidWsUrl(connection.url)) {
+        throw new Error('OneBot 11 WebSocket 反向适配器启用时必须设置有效的 ws:// 或 wss:// 连接地址')
+      }
     }
   }
 }

@@ -19,13 +19,49 @@ import { buildMusicCard, requestMusicCard } from '@luckylillia-dev/plugin-nt-pro
 import { CARD_SIGN_URL } from '@luckylillia-dev/plugin-nt-protocol/helpers'
 import { randomUUID } from 'node:crypto'
 import { message2List } from '../../utils'
+import {
+  getOB11Extensions,
+  type OB11CustomMessageSegment,
+  type OB11MessageSegment,
+  type OB11OutgoingSegmentResult,
+} from '../../extension'
+
+const MAX_SEGMENT_TRANSFORM_DEPTH = 16
+
+function applyOutgoingResult(
+  result: OB11OutgoingSegmentResult,
+  sendElements: SendMessageElement[],
+  deleteAfterSentFiles: string[],
+) {
+  if (!result) return
+  if (Array.isArray(result)) {
+    sendElements.push(...result)
+    return
+  }
+  if ('elementType' in result) {
+    sendElements.push(result)
+    return
+  }
+  if (result.elements) {
+    sendElements.push(...result.elements)
+  }
+  if (result.deleteAfterSentFiles) {
+    for (const file of result.deleteAfterSentFiles) {
+      if (!deleteAfterSentFiles.includes(file)) deleteAfterSentFiles.push(file)
+    }
+  }
+}
 
 export async function transformOutgoingSegments(
   ctx: Context,
-  messageData: OB11MessageData[],
+  messageData: readonly OB11MessageSegment[],
   peer: Peer,
-  isInsideForward: boolean
+  isInsideForward: boolean,
+  depth = 0
 ) {
+  if (depth > MAX_SEGMENT_TRANSFORM_DEPTH) {
+    throw new Error('OneBot 11 outgoing segment transform recursion limit exceeded')
+  }
   const sendElements: SendMessageElement[] = []
   const deleteAfterSentFiles: string[] = []
   const nodes: {
@@ -36,8 +72,28 @@ export async function transformOutgoingSegments(
     msgTime?: number
     msgStyle?: MessageStyle
   }[] = []
+  const extensions = getOB11Extensions(ctx)
 
-  for (const segment of messageData) {
+  for (const rawSegment of messageData) {
+    const customHandler = extensions?.getOutgoingSegmentHandler(rawSegment.type)
+    if (customHandler) {
+      const result = await customHandler(rawSegment as OB11CustomMessageSegment, {
+        ctx,
+        peer,
+        isInsideForward,
+        deleteAfterSentFiles,
+        transform: async (nested) => {
+          const inner = await transformOutgoingSegments(ctx, nested, peer, isInsideForward, depth + 1)
+          for (const file of inner.deleteAfterSentFiles) {
+            if (!deleteAfterSentFiles.includes(file)) deleteAfterSentFiles.push(file)
+          }
+          return inner
+        },
+      })
+      applyOutgoingResult(result, sendElements, deleteAfterSentFiles)
+      continue
+    }
+    const segment = rawSegment as OB11MessageData
     switch (segment.type) {
       case OB11MessageDataType.Text: {
         const text = segment.data?.text

@@ -1,5 +1,6 @@
 import { AtType, ChatType, FaceIndex, FaceType, Peer, RawMessage } from '@luckylillia-dev/plugin-nt-protocol/api'
 import { encodeCQCode } from '../../cqcode'
+import { getOB11Extensions, type OB11MessageSegment } from '../../extension'
 import { OB11MessageData, OB11MessageDataType } from '../../types'
 import { Context } from 'cordis'
 import { Dict } from 'cosmokit'
@@ -9,8 +10,36 @@ export async function transformIncomingSegments(ctx: Context, message: RawMessag
   : Promise<{ segments: OB11MessageData[], cqCode: string }> {
   const segments: OB11MessageData[] = []
   let cqCode = ''
+  const extensions = getOB11Extensions(ctx)
+  const beforeHandlers = extensions?.beforeIncomingSegments.length ? [...extensions.beforeIncomingSegments] : undefined
+  const afterHandlers = extensions?.afterIncomingSegments.length ? [...extensions.afterIncomingSegments] : undefined
 
-  for (const element of message.elements) {
+  const appendSegments = (result: OB11MessageSegment | OB11MessageSegment[]) => {
+    const items = Array.isArray(result) ? result : [result]
+    for (const seg of items) {
+      segments.push(seg as OB11MessageData)
+      cqCode += encodeCQCode(seg)
+    }
+  }
+
+  for (let index = 0; index < message.elements.length; index++) {
+    const element = message.elements[index]
+    if (beforeHandlers) {
+      let handled = false
+      for (const handler of beforeHandlers) {
+        try {
+          const custom = await handler(element, { ctx, message, index })
+          if (custom !== undefined) {
+            if (custom !== null) appendSegments(custom)
+            handled = true
+            break
+          }
+        } catch (e) {
+          ctx.logger.error('OneBot 11 incoming segment handler error', e)
+        }
+      }
+      if (handled) continue
+    }
     let messageSegment: OB11MessageData | undefined
     if (element.textElement && element.textElement?.atType !== AtType.Unknown) {
       let qq: string
@@ -322,6 +351,18 @@ export async function transformIncomingSegments(ctx: Context, message: RawMessag
     if (messageSegment) {
       segments.push(messageSegment)
       cqCode += encodeCQCode(messageSegment)
+    } else if (afterHandlers) {
+      for (const handler of afterHandlers) {
+        try {
+          const custom = await handler(element, { ctx, message, index })
+          if (custom !== undefined) {
+            if (custom !== null) appendSegments(custom)
+            break
+          }
+        } catch (e) {
+          ctx.logger.error('OneBot 11 incoming segment handler error', e)
+        }
+      }
     }
   }
 
