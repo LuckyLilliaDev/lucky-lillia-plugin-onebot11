@@ -10,7 +10,7 @@ on:
       ntqq_repository:
         description: NTQQ source repository
         type: string
-        default: LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol
+        default: linyuchen/lucky-lillia-plugin-ntqq-protocol
       ntqq_ref:
         description: NTQQ source ref
         type: string
@@ -39,7 +39,7 @@ jobs:
       - name: Checkout NTQQ source
         uses: actions/checkout@v4
         with:
-          repository: ${{ inputs.ntqq_repository || vars.NTQQ_REPOSITORY || 'LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol' }}
+          repository: ${{ inputs.ntqq_repository || vars.NTQQ_REPOSITORY || 'linyuchen/lucky-lillia-plugin-ntqq-protocol' }}
           ref: ${{ inputs.ntqq_ref || vars.NTQQ_REF || 'main' }}
           path: _integration/ntqq
           persist-credentials: false
@@ -75,7 +75,7 @@ jobs:
       - name: Checkout NTQQ source
         uses: actions/checkout@v4
         with:
-          repository: ${{ inputs.ntqq_repository || vars.NTQQ_REPOSITORY || 'LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol' }}
+          repository: ${{ inputs.ntqq_repository || vars.NTQQ_REPOSITORY || 'linyuchen/lucky-lillia-plugin-ntqq-protocol' }}
           ref: ${{ inputs.ntqq_ref || vars.NTQQ_REF || 'main' }}
           path: _integration/ntqq
           persist-credentials: false
