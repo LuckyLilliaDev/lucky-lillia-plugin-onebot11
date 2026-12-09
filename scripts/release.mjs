@@ -13,7 +13,7 @@ function validateMetadata() {
   assert.match(pkg.version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?$/, 'Use an npm release version without build metadata')
   assert.notEqual(pkg.private, true)
   assert.equal(pkg.repository?.type, 'git')
-  assert.equal(pkg.repository?.url, 'git+https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11.git')
+  assert.equal(pkg.repository?.url, 'git+https://github.com/linyuchen/lucky-lillia-plugin-onebot11.git')
   assert.equal(pkg.publishConfig?.registry, 'https://registry.npmjs.org')
   assert.equal(pkg.publishConfig?.access, 'public')
   assert.equal(lock.name, pkg.name)
@@ -36,7 +36,7 @@ function validateMetadata() {
 validateMetadata()
 switch (process.argv[2]) {
   case 'metadata': {
-    assert.equal(process.env.GITHUB_REPOSITORY, 'LuckyLilliaDev/lucky-lillia-plugin-onebot11')
+    assert.equal(process.env.GITHUB_REPOSITORY, 'linyuchen/lucky-lillia-plugin-onebot11')
     if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
       assert.equal(process.env.GITHUB_REF, 'refs/heads/main', 'Manual runs must use main')
     } else {
